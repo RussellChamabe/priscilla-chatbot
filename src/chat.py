@@ -1,3 +1,7 @@
+import os
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+
 from pathlib import Path
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
@@ -31,6 +35,8 @@ base_model = AutoModelForCausalLM.from_pretrained(
     BASE_MODEL,
     quantization_config=bnb_config,
     device_map="auto",
+    local_files_only=True,
+    use_kernels=False,
 )
 
 
@@ -42,8 +48,7 @@ model.eval()
 
 
 # --- 3. INITIALIZE MEMORY (CHAT HISTORY) ---
-# LLMs have no built-in memory between messages. We store the entire conversation in this Python list
-# and feed it back to the model every turn so Priscilla remembers what you just said.
+# Stores the entire conversation in a Python list and feeds it back every turn so Priscilla remembers context
 chat_history = [
     {
         "role": "system",
@@ -63,35 +68,29 @@ while True:
     if user_input.lower() in ["quit", "exit"]:
         break
 
-    # Adds your new message to the conversation history
     chat_history.append({"role": "user", "content": user_input})
 
-    # Formats the list of dictionaries into the exact special string tags Qwen2.5 expects,
-    # and adds the '<|im_start|>assistant' prompt at the end so the AI knows it's Priscilla's turn to speak
+    # Formats the conversation into Qwen2.5's chat template and signals that it's Priscilla's turn to speak
     prompt_text = tokenizer.apply_chat_template(
         chat_history,
         tokenize=False,
         add_generation_prompt=True,
     )
-    # Converts the text into PyTorch tensors (number arrays) and moves them to the GPU ('cuda')
     inputs = tokenizer(prompt_text, return_tensors="pt").to("cuda")
 
-    # torch.no_grad() tells PyTorch not to track math gradients since we aren't training—makes replies much faster
+    # Disables gradient tracking during chat so replies generate much faster
     with torch.no_grad():
         outputs = model.generate(
             **inputs,
-            max_new_tokens=150,       # Caps her reply at ~110 words so she stays sharp and doesn't ramble
-            temperature=0.75,         # Controls creativity: 0.0 is rigid/repetitive, 1.0+ is wild; 0.75 gives natural regal flair
-            top_p=0.9,                # Nucleus sampling: restricts word choices to the top 90% most logical next words
-            repetition_penalty=1.15,  # Penalizes words she just used so she doesn't repeat "minnow" 4 times in one sentence
+            max_new_tokens=150,       # Caps her reply at ~110 words so she stays sharp
+            temperature=0.75,         # Balances regal flair with coherent answers
+            top_p=0.9,                # Restricts word choices to the top 90% most logical next words
+            repetition_penalty=1.15,  # Prevents repeating the same insults back-to-back
         )
 
-    # 'outputs[0]' contains BOTH your input prompt and her new reply.
-    # Slicing from inputs["input_ids"].shape[1]: cuts off the prompt so we only print Priscilla's new words.
+    # Slices off the input prompt so we only print Priscilla's newly generated words
     new_tokens = outputs[0][inputs["input_ids"].shape[1]:]
     reply = tokenizer.decode(new_tokens, skip_special_tokens=True)
 
     print(f"\nPriscilla: {reply}\n")
-
-    # Appends Priscilla's reply to memory so she remembers what she said on the next turn
     chat_history.append({"role": "assistant", "content": reply})
